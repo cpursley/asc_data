@@ -1,185 +1,112 @@
-# ASC Appraiser Data Analysis 2025
+# ASC Data Workshop
 
-This repository contains the data processing code and SQL queries used to analyze the Appraisal Subcommittee's (ASC) Federal Registry data for 2025. 
+A local toolkit for exploring the [Appraisal Subcommittee Federal Registry](https://www.asc.gov/appraiser) real estate appraiser licensing data.
 
-## About the Data
+The registry has no national person ID. One appraiser often holds several licenses. This workshop loads a yearly dump, clusters licenses into unique **appraisers**, and lets you browse the result in a spreadsheet-like UI.
 
-The data comes from two main sources:
+## What you need
 
-1. **ASC Federal Registry**: Contains all active real estate appraiser licenses in the United States. Downloaded from the [ASC website](https://www.asc.gov/appraiser/advanced?field_first_name__value_op=contains&field_first_name__value=&field_last_name__value_op=contains&field_last_name__value=&field_state_name_value=All&field_license_number__value=&field_license_type__value%5BCertified+General%5D=Certified+General&field_license_type__value%5BCertified+Residential%5D=Certified+Residential&field_license_type__value%5BLicensed%5D=Licensed&field_is_license_active__value=1&field_meets_board_criteria__value=All&field_city__value=&field_zip__value=&field_county__value=&field_company_name__value_op=contains&field_company_name__value=&field_is_public__value=All&field_discipline_action_type_value=All&items_per_page=20&submit=Apply) in Excel format.
+- **Node.js** — [nodejs.org](https://nodejs.org)
+- **pnpm** — in a terminal: `npm install -g pnpm`
+- An ASC export from the [ASC appraiser search](https://www.asc.gov/appraiser/advanced) (chose `.xls` option)
+- A computer that can stay on while the database runs (this is local, not a website)
 
-2. **SimpleMaps US ZIP Codes**: A free database providing population data and geographic coordinates for US ZIP codes, used for calculating state and regional statistics. Available from [SimpleMaps](https://simplemaps.com/data/us-zips).
+## 1. Install
 
-### Data Processing Challenges
+In this project folder:
 
-The ASC data presents several challenges that this repository helps address:
-
-- No unique national identifier for appraisers
-- Inconsistent name formats across states
-- Multiple licenses per appraiser (both across states and within states)
-- Varying data quality and completeness
-
-## Requirements
-
-- [PostgreSQL](https://www.postgresql.org/) 16 or higher
-  - PostgreSQL is a powerful, open-source database that's great for data analysis
-  - Download and install from the [official website](https://www.postgresql.org/download/)
-
-## Setup Instructions
-
-1. **Install PostgreSQL**
-   ```bash
-   # macOS (using Homebrew)
-   brew install postgresql
-   
-   # Ubuntu/Debian
-   sudo apt-get install postgresql
-   
-   # Windows
-   # Download and run the installer from postgresql.org
-   ```
-
-2. **Create the Database**
-   ```bash
-   # Create a new database
-   createdb asc_data_2025
-   
-   # Or from psql
-   psql
-   CREATE DATABASE asc_data_2025;
-   ```
-
-3. **Run the Migration**
-   ```bash
-   # Apply the SQL migration
-   psql -d asc_data_2025 -f migrations/asc_data_2025.sql
-   ```
-
-4. **Import Source Data**
-
-   After running the migration, you'll need to import the source data:
-
-   1. **ASC Data**: Import the ASC Excel file into the `asc_data` table
-      ```sql
-      -- Using psql's \copy command (replace with your file path)
-      \copy asc_data FROM 'path/to/asc_data.csv' WITH (FORMAT csv, HEADER true);
-      ```
-
-   2. **ZIP Code Data**: Import the SimpleMaps data into the `uszips` table
-      ```sql
-      -- Using psql's \copy command (replace with your file path)
-      \copy uszips FROM 'path/to/uszips.csv' WITH (FORMAT csv, HEADER true);
-      ```
-
-   Note: The materialized views will automatically refresh after data import. If you need to manually refresh them:
-   ```sql
-   SELECT refresh_asc_materialized_views();
-   ```
-
-## What's in the Migration?
-
-The SQL migration file (`asc_data_2025.sql`) includes:
-
-1. **Data Cleaning Functions**
-   - Normalizes names (removes titles, standardizes formats)
-   - Standardizes phone numbers and ZIP codes
-   - Validates and formats addresses
-
-2. **Materialized Views**
-   - `asc_data_normalized`: Cleaned version of raw ASC data
-   - `asc_data_appraisers`: Unique appraiser identification and analysis
-   - `asc_data_states`: State-level statistics
-   - `asc_data_cities`: City-level analysis
-   - `asc_data_regions`: Regional breakdowns
-   - `asc_data_companies`: Company-level metrics
-
-3. **Indexes and Performance Optimizations**
-   - Improves query performance for common lookups
-   - Enables efficient geographic searches
-
-```sql
--- Get top 10 states by number of appraisers
-SELECT state_id, total_appraisers, total_population,
-       population_per_appraiser, appraisers_per_100k_pop
-FROM asc_data_states
-ORDER BY total_appraisers DESC
-LIMIT 10;
-
--- Find cities with highest appraiser density
-SELECT city_name, state_id, total_appraisers,
-       appraisers_per_100k_pop
-FROM asc_data_cities
-ORDER BY appraisers_per_100k_pop DESC
-LIMIT 10;
-
--- Find appraisers with most state licenses
-SELECT first_name || ' ' || last_name as name,
-       license_count,
-       years_licensed,
-       market_coverage,
-       identity_confidence
-FROM asc_data_appraisers
-ORDER BY license_count DESC
-LIMIT 10;
-
--- Find largest appraisal companies and their geographic spread
-SELECT company_name,
-       appraiser_count,
-       state_count,
-       market_coverage,
-       company_size,
-       avg_years_licensed
-FROM asc_data_companies
-WHERE appraiser_count > 50
-ORDER BY appraiser_count DESC;
-
--- Find cities with interesting certification distributions
-SELECT city_name, 
-       state_id,
-       total_appraisers,
-       ROUND(certified_general_pct, 1) as certified_general_pct,
-       ROUND(certified_residential_pct, 1) as certified_residential_pct,
-       ROUND(licensed_pct, 1) as licensed_pct
-FROM asc_data_cities
-WHERE total_appraisers > 100
-AND (certified_general_pct > 80 OR 
-     certified_residential_pct > 80 OR 
-     licensed_pct > 20)
-ORDER BY total_appraisers DESC;
-
--- Find experienced appraisers with multiple licenses
-SELECT first_name || ' ' || last_name as name,
-       years_licensed,
-       license_count,
-       array_length(companies, 1) as company_count,
-       market_coverage
-FROM asc_data_appraisers
-WHERE years_licensed > 20
-AND license_count > 10
-ORDER BY years_licensed DESC, license_count DESC
-LIMIT 10;
+```bash
+pnpm install
 ```
 
-## Contributing
+Wait until it finishes with no errors.
 
-We welcome contributions to improve the analysis! Some areas where you could help:
+## 2. Start the database
 
-- Improving name matching algorithms
-- Adding new metrics or views
-- Enhancing data validation
-- Documenting state-specific licensing quirks
-- Adding new analysis queries
+```bash
+pnpm dev
+```
+
+Leave this terminal open. You should see:
+
+- **Studio** — `http://127.0.0.1:54321/_/`
+- **REST** — `http://127.0.0.1:54321/rest/v1/`
+- **anon** and **service_role** keys (long tokens)
+- **DATABASE_URL** — copy this if the load commands in step 4 ask for it
+
+Copy the **service_role** key in full (it wraps across lines). Partial paste fails with “Invalid API key”.
+
+## 3. Open the UI (tinbase Studio)
+
+1. In a browser, go to [http://127.0.0.1:54321/_/](http://127.0.0.1:54321/_/)
+2. Sign in with the **service_role** key from the `pnpm dev` terminal
+3. Use **Table Editor** to open tables after you load data
+
+This UI is the app. There is no separate website.
+
+## 4. Load data
+
+Open a **second** terminal in this folder. Keep `pnpm dev` running in the first.
+
+If loaders complain that `DATABASE_URL` is missing, copy it from the `pnpm dev` output into a `.env` file (see `.env.example`) and retry.
+
+**ZIP codes** (needed for state/city population stats). Free SimpleMaps data; [attribution required](https://simplemaps.com/data/us-zips):
+
+```bash
+pnpm load-zips
+```
+
+If the download is blocked, download the free ZIP (basic option) in a browser from [simplemaps.com/data/us-zips](https://simplemaps.com/data/us-zips), then:
+
+```bash
+US_ZIPS_FILE=~/Downloads/simplemaps_uszips_basicv1.zip pnpm load-zips
+```
+
+That path can be the `.zip`, the unzipped folder, or `uszips.csv` inside it.
+
+**ASC registry** (the file from the ASC site; replace the year and path):
+
+```bash
+pnpm load-asc --year 2026 ~/Downloads/asc_data_09_2026.xls
+```
+
+`.xls` (tab-separated text) and `.xlsx` both work. Reloading the same year replaces that year only; other years stay.
+
+Optional: load one state, or a city in a state (out-of-area licenses are dropped, so multi-state appraisers look more local than they are):
+
+```bash
+pnpm load-asc --year 2026 --state TX ~/Downloads/asc_data_09_2026.xls
+pnpm load-asc --year 2026 --state TX --city Austin ~/Downloads/asc_data_09_2026.xls
+```
+
+## 5. Explore
+
+Back in Studio, open:
+
+Tables are singular and views are plural, except `asc_licenses_raw` and `us_zip_data`.
+
+| Name               | Kind  | What it is                              |
+| ------------------ | ----- | --------------------------------------- |
+| `asc_licenses_raw` | table | One row per registry line               |
+| `appraisers`       | view  | Name clusters for that year             |
+| `us_zip_data`      | table | ZIP reference (population, city, state) |
+| `dataset_load`     | table | Import log                              |
+| `asc_states`       | view  | Counts and density by state             |
+| `asc_cities`       | view  | Counts by city                          |
+| `asc_companies`    | view  | Counts by company                       |
+
+`appraisers` is a projection of active `asc_licenses_raw` rows. Closed fields are Postgres enums: `match_method`, `identity_confidence` (`high` / `medium` / `low`), `market_coverage`, `certification_type`, `dataset_kind`. Low confidence usually means a common name. Matching is exact normalized name within a year — not a full identity merge.
+
+## Reset
+
+Stop `pnpm dev` (Ctrl-C). Delete the local database with `rm -rf .tinbase`, then start again from step 2 and reload data.
+
+## Notes
+
+- Registry rows include names, phones, and addresses. This runs on your machine only.
+- Do not commit dumps, `.env`, or `.tinbase/`.
+- Production use of SimpleMaps free ZIP data requires a link to [simplemaps.com/data/us-zips](https://simplemaps.com/data/us-zips).
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Acknowledgments
-
-- ASC for maintaining the Federal Registry
-- SimpleMaps for their US ZIP code database
-- The appraisal community for feedback and insights
-
-## Related Resources
-
-For a detailed analysis of this data, check out our [2025 ASC Data Analysis](https://jobsinappraisal.com/resources/asc-data-analysis-2025). 
+[MIT](LICENSE)
