@@ -27,27 +27,27 @@
 
 ## File map
 
-| File                                              | Responsibility                                             |
-| ------------------------------------------------- | ---------------------------------------------------------- |
-| `package.json`                                    | scripts, engines, deps (`tinbase`, `pg`, `exceljs`)        |
-| `.gitignore`                                      | `.tinbase/`, `.env`, dumps, `node_modules`                 |
-| `.env.example`                                    | `TINBASE_JWT_SECRET`, `DATABASE_URL`                       |
-| `supabase/migrations/*_workshop.sql`              | functions, tables, indexes, views, grants                  |
-| `scripts/lib/csv.mjs`                             | RFC 4180 CSV parse                                         |
-| `scripts/lib/csv_to_inserts.mjs`                  | CSV → batched `INSERT` SQL (all-text staging)              |
-| `scripts/lib/location.mjs`                        | `--location` parse + row filter                            |
-| `scripts/lib/db.mjs`                              | `pg` client from `DATABASE_URL`; `query(sql)`              |
-| `scripts/lib/test_backend.mjs`                    | ephemeral tinbase + `query` for tests                      |
-| `scripts/lib/xlsx_to_csv.mjs`                     | Excel → CSV string                                         |
-| `scripts/lib/asc_headers.mjs`                     | ASC Excel header map + required-column check               |
-| `scripts/load_us_zips.mjs`                        | SimpleMaps download/load                                   |
-| `scripts/load_asc.mjs`                            | ASC load + appraiser cluster                               |
-| `scripts/dev.mjs`                                 | `tinbase start`, print/write `DATABASE_URL`                |
-| `fixtures/asc_2025.csv`                           | two-state person, Jr/James pair, bad phone, TX-only person |
-| `fixtures/asc_2026.csv`                           | one 2026 license (reload isolation)                        |
-| `fixtures/uszips.csv`                             | handful of ZIPs including TX/FL used by ASC fixture        |
-| `README.md`                                       | workshop usage + SimpleMaps attribution                    |
-| `migrations/asc_data_2025.sql`                    | delete after new schema exists                             |
+| File                                 | Responsibility                                             |
+| ------------------------------------ | ---------------------------------------------------------- |
+| `package.json`                       | scripts, engines, deps (`tinbase`, `pg`, `exceljs`)        |
+| `.gitignore`                         | `.tinbase/`, `.env`, dumps, `node_modules`                 |
+| `.env.example`                       | `TINBASE_JWT_SECRET`, `DATABASE_URL`                       |
+| `supabase/migrations/*_workshop.sql` | functions, tables, indexes, views, grants                  |
+| `scripts/lib/csv.mjs`                | RFC 4180 CSV parse                                         |
+| `scripts/lib/csv_to_inserts.mjs`     | CSV → batched `INSERT` SQL (all-text staging)              |
+| `scripts/lib/location.mjs`           | `--location` parse + row filter                            |
+| `scripts/lib/db.mjs`                 | `pg` client from `DATABASE_URL`; `query(sql)`              |
+| `scripts/lib/test_backend.mjs`       | ephemeral tinbase + `query` for tests                      |
+| `scripts/lib/xlsx_to_csv.mjs`        | Excel → CSV string                                         |
+| `scripts/lib/asc_headers.mjs`        | ASC Excel header map + required-column check               |
+| `scripts/load_us_zips.mjs`           | SimpleMaps download/load                                   |
+| `scripts/load_asc.mjs`               | ASC load + appraiser cluster                               |
+| `scripts/dev.mjs`                    | `tinbase start`, print/write `DATABASE_URL`                |
+| `fixtures/asc_2025.csv`              | two-state person, Jr/James pair, bad phone, TX-only person |
+| `fixtures/asc_2026.csv`              | one 2026 license (reload isolation)                        |
+| `fixtures/uszips.csv`                | handful of ZIPs including TX/FL used by ASC fixture        |
+| `README.md`                          | workshop usage + SimpleMaps attribution                    |
+| `migrations/asc_data_2025.sql`       | delete after new schema exists                             |
 
 ---
 

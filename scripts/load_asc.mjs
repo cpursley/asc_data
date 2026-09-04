@@ -197,8 +197,12 @@ export async function loadAsc({ exec, query, fileBuffer, year, state, city, sour
   const stagingCols = STAGING_COLUMNS.map((c) => `${c} text`).join(',\n  ')
   const parts = [
     'BEGIN',
+    // Match refresh_appraisers()'s parent-first lock order before mutating any
+    // graph input. ROW EXCLUSIVE is the mode these writes would acquire
+    // individually and is held until COMMIT.
+    'LOCK TABLE public.dataset_load, public.asc_licenses_raw, public.appraiser_match_decision IN ROW EXCLUSIVE MODE',
     `DELETE FROM asc_licenses_raw WHERE year = ${yearNum}`,
-    // pgmem: WHERE dataset = 'asc' matches no rows (check/partial-index bug); year is ASC-only.
+    // The dataset parent delete cascades decisions; year is ASC-only.
     `DELETE FROM dataset_load WHERE year = ${yearNum}`,
     `INSERT INTO dataset_load (id, dataset, year, source, version, row_count, location_filter)
 VALUES (${quoteSql(loadId)}, 'asc'::dataset_kind, ${yearNum}, ${quoteSql(source)}, ${quoteSql(version)}, 0, ${quoteSql(location)})`,
@@ -219,6 +223,18 @@ VALUES (${quoteSql(loadId)}, 'asc'::dataset_kind, ${yearNum}, ${quoteSql(source)
 
   const sql = parts.map((p) => (p.endsWith(';') ? p : `${p};`)).join('\n')
   await exec(sql)
+
+  // Outside the transaction, and not optional: the identity views filter on
+  // lower(status), an expression the planner cannot estimate without the
+  // asc_licenses_raw_status statistics object -- which is empty until something
+  // analyses the table. Waiting for autovacuum would leave the first Stage-2
+  // run planning a 63k x 63k nested loop.
+  await exec('ANALYZE public.asc_licenses_raw')
+
+  // appraisers is a materialized view: the import above changed
+  // asc_licenses_raw, so the matview is stale until refreshed. Do this before
+  // the appraiserCount read just below, or it would report last year's number.
+  await exec('SELECT public.refresh_appraisers()')
 
   const app = await query(
     `select count(*)::int as n from appraisers where year = ${yearNum}`,

@@ -4,16 +4,22 @@
   "type": "module",
   "license": "MIT",
   "packageManager": "pnpm@11.6.0",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
     "test": "node --test scripts/**/*.test.mjs scripts/*.test.mjs",
     "load-zips": "node --env-file-if-exists=.env scripts/load_us_zips.mjs",
-    "load-asc": "node --env-file-if-exists=.env scripts/load_asc.mjs"
+    "load-asc": "node --env-file-if-exists=.env scripts/load_asc.mjs",
+    "dedup-ai": "node --env-file-if-exists=.env scripts/dedup_ai.mjs",
+    "keys": "node --env-file-if-exists=.env scripts/keys.mjs"
   },
   "dependencies": {
+    "@lmstudio/sdk": "^1.5.0",
     "exceljs": "^4.4.0",
     "pg": "^8.16.0",
-    "tinbase": "^0.10.0"
+    "tinbase": "^0.10.0",
+    "zod": "^3.25.76"
   }
 }
