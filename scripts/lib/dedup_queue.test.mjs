@@ -4,7 +4,7 @@ import {
   tierOf, toPair, selectQueue, CANDIDATE_SQL, shuffleQueue,
 } from './dedup_queue.mjs'
 import { buildCandidateSql } from './dedup_cli.mjs'
-import { buildUserPrompt } from './lmstudio.mjs'
+import { buildUserPrompt } from './verdict.mjs'
 import { startTestBackend } from './test_backend.mjs'
 
 const LOAD = '00000000-0000-4000-8000-0000000000cc'

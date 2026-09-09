@@ -47,11 +47,18 @@ ASC dumps from the site are usually **tab-separated text named `.xls`**. Real `.
 | `TINBASE_PORT`           | HTTP port for Studio and REST                                                                                                                           | `54321`                                         |
 | `TINBASE_JWT_SECRET`     | Optional stable signing secret; absent means a new ephemeral secret and new keys each boot                                                              | generated each boot                             |
 | `DATABASE_URL`           | Optional loader override; absent/dead generated current-temp `tb-*` URLs use this project's short stable native socket. Explicit TCP/live Unix URLs win | stable URL printed by `pnpm dev` on native only |
-| `LM_STUDIO_URL`          | LM Studio SDK base URL — `ws://` scheme, not `http://.../v1`                                                                                            | `ws://localhost:1234`                           |
-| `LM_STUDIO_ALLOW_REMOTE` | Permit a non-loopback LM Studio URL only when set to `1`; remote URLs must use `wss://`                                                                 | `0`                                             |
-| `LM_STUDIO_MODEL`        | Model identifier for Stage 2 arbitration                                                                                                                | `qwen/qwen3.8-27b`                              |
+| `DEDUP_PROVIDER`         | `lmstudio`, `fireworks`, or `openai` (generic OpenAI-compat); never inferred from a key. `--model` overrides the provider default.                      | `lmstudio`                                      |
+| `LM_STUDIO_URL`          | OpenAI-compat base URL (`http://127.0.0.1:1234/v1`); legacy `ws://` origins are rewritten                                                               | `http://127.0.0.1:1234/v1`                      |
+| `LM_STUDIO_ALLOW_REMOTE` | Permit non-loopback LM Studio; remote URLs must be `https://`                                                                                           | `0`                                             |
+| `LM_STUDIO_MODEL`        | LM Studio model id                                                                                                                                      | `qwen/qwen3.8-27b`                              |
 | `LM_STUDIO_TIMEOUT_MS`   | Per-pair budget for one verdict; `--timeout` (seconds) overrides it                                                                                     | `300000` (5 min)                                |
 | `LM_STUDIO_MAX_TOKENS`   | Ceiling on tokens the model may GENERATE per verdict; `--max-tokens` overrides it. Not the model's context length, which is set in LM Studio itself     | `1024`                                          |
+| `FIREWORKS_API_KEY`      | Fireworks bearer token; required for a non-dry-run Fireworks run                                                                                        | (none)                                          |
+| `FIREWORKS_MODEL`        | Fireworks model id                                                                                                                                      | `accounts/fireworks/models/deepseek-v4-flash-0731` |
+| `FIREWORKS_BASE_URL`     | Override; must be HTTPS                                                                                                                                 | `https://api.fireworks.ai/inference/v1`         |
+| `LLM_BASE_URL`           | Base URL for `--provider openai` / `DEDUP_PROVIDER=openai`; HTTPS except loopback                                                                        | (required for openai)                           |
+| `LLM_API_KEY`            | Bearer token for the generic OpenAI-compat provider                                                                                                     | (required for a real openai run)                |
+| `LLM_MODEL`              | Model id for the generic OpenAI-compat provider; `--model` overrides                                                                                    | (required for openai)                           |
 | `US_ZIPS_FILE`           | Local SimpleMaps ZIP/folder/csv for `pnpm load-zips`                                                                                                    | (download over network)                         |
 
 Reset: stop `pnpm dev`, `rm -rf .tinbase`, start again, reload data. The two engines keep
@@ -67,7 +74,7 @@ destroys both.
 | `pnpm dev`                              | tinbase + schema + Studio                                                                                                                                                                   |
 | `pnpm load-zips`                        | SimpleMaps US ZIPs into `us_zip_data`                                                                                                                                                       |
 | `pnpm load-asc --year YYYY file.xls`    | ASC dump into `asc_licenses_raw`, then refreshes `appraisers`                                                                                                                               |
-| `pnpm dedup-ai --year YYYY [--dry-run]` | Stage 2: LM Studio arbitration over ambiguous Stage-1 pairs, then refreshes `appraisers`. Sampling with `--limit` needs `--shuffle` to be representative — query order groups pairs by name |
+| `pnpm dedup-ai --year YYYY [--dry-run] [--provider …]` | Stage 2: LLM arbitration (LM Studio default; Fireworks via `--provider fireworks`) over ambiguous Stage-1 pairs, then refreshes `appraisers`. Sampling with `--limit` needs `--shuffle` to be representative — query order groups pairs by name |
 | `pnpm keys`                             | Print the anon / service_role keys for Studio sign-in, without booting the stack                                                                                                            |
 | `pnpm test`                             | Node test runner (`scripts/**/*.test.mjs`)                                                                                                                                                  |
 | `pnpm exec tinbase db diff -f <name>`   | Capture live schema delta as a timestamped migration                                                                                                                                        |
@@ -121,7 +128,7 @@ Phone and company are **never** merge evidence: a shared phone means a shared of
 
 ### Stage 2 (`pnpm dedup-ai`)
 
-Optional. Uses a loopback LM Studio server by default and can only re-merge clusters that Stage 1 split — it can never split a Stage-1 cluster. A non-loopback server requires explicit `LM_STUDIO_ALLOW_REMOTE=1` opt-in and `wss://`; that endpoint receives names, addresses, companies, and licence evidence, but never phone numbers. SQL proposes candidate sources and `tierOf()` classifies the pairs that are eligible for inference (`scripts/lib/dedup_queue.mjs`):
+Optional. Default is loopback LM Studio via the OpenAI-compatible HTTP API. Fireworks is explicit opt-in (`DEDUP_PROVIDER=fireworks` or `--provider fireworks`). It can only re-merge clusters that Stage 1 split — it can never split a Stage-1 cluster. A non-loopback LM Studio server requires explicit `LM_STUDIO_ALLOW_REMOTE=1` and `https://`. A remote LM Studio or Fireworks endpoint receives names, addresses, companies, and licence evidence, but never phone numbers. A `FIREWORKS_API_KEY` alone does not select Fireworks. SQL proposes candidate sources and `tierOf()` classifies the pairs that are eligible for inference (`scripts/lib/dedup_queue.mjs`):
 
 | Arbitration tier       | Rule                                                                                                                       | Default            |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------ |
@@ -143,12 +150,11 @@ Stage 2 records verdicts in `appraiser_match_decision`, scoped to the ASC `load_
 
 `--wide` opts into the `middle_only` and `same_state_residual` tiers. `--wide-geo` separately opts into
 `same_middle_diff_geo`, which remains opt-in pending a labelled evaluation.
-LM Studio concurrency is configuration-dependent: the SDK, model, and server
-may queue or run requests concurrently, so do not assume that requests
-serialize. Address occupancy counts distinct Stage-1 identity clusters at a
-normalized home address, not license rows. The two-holder interpretation and
-the `0.85`/`0.5` street-similarity bands are heuristics, not calibrated
-boundaries.
+Provider concurrency is configuration-dependent: the model and server may queue
+or run requests concurrently, so do not assume that requests serialize. Address
+occupancy counts distinct Stage-1 identity clusters at a normalized home
+address, not license rows. The two-holder interpretation and the `0.85`/`0.5`
+street-similarity bands are heuristics, not calibrated boundaries.
 
 Postgres enums (closed sets):
 

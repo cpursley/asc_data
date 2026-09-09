@@ -10,6 +10,7 @@ import {
   terminalText,
 } from './dedup_cli.mjs'
 import { CANDIDATE_SQL, MANUAL_ONLY_CLAUSE, UNDECIDED_CLAUSE } from './dedup_queue.mjs'
+import { DEFAULT_FIREWORKS_MODEL } from './llm_provider.mjs'
 import { main } from '../dedup_ai.mjs'
 
 test('parseDedupArgs accepts an integer year and preserves an explicit zero limit', () => {
@@ -19,6 +20,33 @@ test('parseDedupArgs accepts an integer year and preserves an explicit zero limi
   )
   assert.equal(parsed.limit, 0)
   assert.equal(parsed.wideGeo, true)
+})
+
+test('parseDedupArgs accepts --provider openai and --model', () => {
+  const parsed = parseDedupArgs(
+    ['--year', '2026', '--provider', 'openai', '--model', 'accounts/fireworks/models/other'],
+    DEFAULT_DEDUP_ARGS,
+  )
+  assert.equal(parsed.provider, 'openai')
+  assert.equal(parsed.model, 'accounts/fireworks/models/other')
+})
+
+test('parseDedupArgs accepts --provider lmstudio or fireworks', () => {
+  assert.equal(
+    parseDedupArgs(['--year', '2026', '--provider', 'fireworks'], DEFAULT_DEDUP_ARGS).provider,
+    'fireworks',
+  )
+  assert.equal(
+    parseDedupArgs(['--year', '2026'], { ...DEFAULT_DEDUP_ARGS, provider: 'lmstudio' }).provider,
+    'lmstudio',
+  )
+})
+
+test('parseDedupArgs rejects an unknown --provider', () => {
+  assert.throws(
+    () => parseDedupArgs(['--year', '2026', '--provider', 'anthropic'], DEFAULT_DEDUP_ARGS),
+    /provider/,
+  )
 })
 
 test('parseDedupArgs rejects missing, fractional, non-finite, and out-of-range integers', () => {
@@ -402,4 +430,116 @@ test('runCli signals per-pair failures only after refresh and leaves imported ma
   assert.equal(result.failures.length, 1)
   assert.deepEqual(events, ['refresh', 'close'])
   assert.equal(processLike.exitCode, 1)
+})
+
+test('main refuses Fireworks without a key on a real run', async () => {
+  await assert.rejects(
+    () => main(['--year', '2026', '--provider', 'fireworks'], {
+      env: {},
+      connect: async () => ({ query: async () => ({ rows: [] }), close: async () => {} }),
+      healthCheck: async () => ({ ok: true }),
+      classify: async () => ({ verdict: 'same', confidence: 1, reasoning: 'x' }),
+    }),
+    /FIREWORKS_API_KEY/,
+  )
+})
+
+test('main dry-run allows Fireworks without a key and does not classify', async () => {
+  let classified = false
+  const result = await main(['--year', '2026', '--provider', 'fireworks', '--dry-run'], {
+    env: {},
+    connect: async () => ({
+      query: async () => ({ rows: [] }),
+      close: async () => {},
+    }),
+    healthCheck: async () => ({ ok: false, error: 'no key' }),
+    classify: async () => {
+      classified = true
+      return { verdict: 'same', confidence: 1, reasoning: 'x' }
+    },
+  })
+  assert.equal(classified, false)
+  assert.equal(result.counts.trustedSame, 0)
+})
+
+test('main persists the resolved Fireworks model id, not the LM Studio default', async () => {
+  const candidate = {
+    load_id: '00000000-0000-4000-8000-0000000000cc',
+    year: 2026,
+    key_a: 'alex|smith||||', key_b: 'alexander|smith||||',
+    source_tier: 'name_similar',
+    a_first: 'Alex', a_last: 'Smith', a_state: 'TX', a_suffix_sig: '',
+    b_first: 'Alexander', b_last: 'Smith', b_state: 'OK', b_suffix_sig: '',
+  }
+  const queries = []
+  await main(['--year', '2026', '--provider', 'fireworks', '--quiet'], {
+    env: { FIREWORKS_API_KEY: 'fw_secret' },
+    connect: async () => ({
+      async query(sql, params) {
+        queries.push({ sql, params })
+        if (sql.includes('ORDER BY key_a, key_b')) return { rows: [candidate] }
+        if (sql.includes('insert into appraiser_match_decision')) {
+          return { rows: [{ verdict: 'different', confidence: 0.9 }] }
+        }
+        return { rows: [] }
+      },
+      async close() {},
+    }),
+    healthCheck: async () => ({ ok: true }),
+    classify: async () => ({ verdict: 'different', confidence: 0.9, reasoning: 'x' }),
+    logger: { log() {}, warn() {}, error() {} },
+  })
+  const upsert = queries.find(({ sql }) => sql.includes('insert into appraiser_match_decision'))
+  assert.equal(upsert.params[6], DEFAULT_FIREWORKS_MODEL)
+})
+
+test('main passes the resolved Fireworks provider into healthCheck and classify', async () => {
+  const seen = []
+  const candidate = {
+    load_id: '00000000-0000-4000-8000-0000000000cc',
+    year: 2026,
+    key_a: 'alex|smith||||', key_b: 'alexander|smith||||',
+    source_tier: 'name_similar',
+    a_first: 'Alex', a_last: 'Smith', a_state: 'TX', a_suffix_sig: '',
+    b_first: 'Alexander', b_last: 'Smith', b_state: 'OK', b_suffix_sig: '',
+  }
+  await main(['--year', '2026', '--provider', 'fireworks', '--quiet'], {
+    env: { FIREWORKS_API_KEY: 'fw_secret' },
+    connect: async () => ({
+      async query(sql) {
+        if (sql.includes('ORDER BY key_a, key_b')) return { rows: [candidate] }
+        if (sql.includes('insert into appraiser_match_decision')) {
+          return { rows: [{ verdict: 'different', confidence: 0.9 }] }
+        }
+        return { rows: [] }
+      },
+      async close() {},
+    }),
+    healthCheck: async (opts) => { seen.push(['health', opts]); return { ok: true } },
+    classify: async (_pair, opts) => { seen.push(['classify', opts]); return { verdict: 'different', confidence: 0.9, reasoning: 'x' } },
+    logger: { log() {}, warn() {}, error() {} },
+  })
+  const health = seen.find(([kind]) => kind === 'health')[1]
+  const classifyOpts = seen.find(([kind]) => kind === 'classify')[1]
+  assert.equal(health.provider.name, 'fireworks')
+  assert.match(health.provider.baseURL, /api\.fireworks\.ai/)
+  assert.equal(classifyOpts.provider.name, 'fireworks')
+  assert.match(classifyOpts.provider.baseURL, /api\.fireworks\.ai/)
+})
+
+test('main health-check errors mention Fireworks, not LM Studio, for that provider', async () => {
+  await assert.rejects(
+    () => main(['--year', '2026', '--provider', 'fireworks'], {
+      env: { FIREWORKS_API_KEY: 'fw_secret' },
+      connect: async () => ({ query: async () => ({ rows: [] }), close: async () => {} }),
+      healthCheck: async () => ({ ok: false, error: '401 unauthorized' }),
+      classify: async () => ({ verdict: 'same', confidence: 1, reasoning: 'x' }),
+    }),
+    (error) => {
+      assert.match(error.message, /Fireworks/)
+      assert.match(error.message, /FIREWORKS_API_KEY/)
+      assert.doesNotMatch(error.message, /Start it: open LM Studio/)
+      return true
+    },
+  )
 })

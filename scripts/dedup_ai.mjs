@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
- * Stage 2: ask the configured LM Studio model to arbitrate ambiguous Stage-1 cluster
- * pairs, and record the verdicts. Safe to re-run: already-decided pairs are
- * skipped unless --refresh, and manual verdicts are never overwritten.
+ * Stage 2: ask the configured model (LM Studio by default, or Fireworks with
+ * --provider fireworks / DEDUP_PROVIDER=fireworks) to arbitrate ambiguous
+ * Stage-1 cluster pairs, and record the verdicts. Safe to re-run:
+ * already-decided pairs are skipped unless --refresh, and manual verdicts are
+ * never overwritten. A FIREWORKS_API_KEY alone does not select Fireworks.
  *
- *   pnpm dedup-ai --year 2026 [--limit 200] [--dry-run] [--refresh] [--wide] [--wide-geo]
+ *   pnpm dedup-ai --year 2026 [--provider lmstudio|fireworks|openai] [--model ID]
+ *                             [--limit 200] [--dry-run] [--refresh] [--wide] [--wide-geo]
  *                             [--concurrency 4]
  *                             [--timeout 300] [--max-tokens 1024] [--shuffle] [--seed N]
  *                             [--quiet]
  *
  * --timeout is per pair, in SECONDS. Whether --concurrency yields parallel
- * inference or server-side queuing depends on the LM Studio configuration.
+ * inference or server-side queuing depends on the provider configuration.
  *
  * --wide also asks about 'middle_only' candidates: same surname/home state/
  * middle initial, but no name similarity (the bob/robert net). Off by
@@ -28,9 +31,9 @@ import { connectFromEnv } from './lib/db.mjs'
 import {
   CANDIDATE_SQL, tierOf, toPair,
 } from './lib/dedup_queue.mjs'
-import {
-  checkServer, classifyPair, DEFAULT_MODEL, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_TOKENS,
-} from './lib/lmstudio.mjs'
+import { checkServer, classifyPair } from './lib/llm.mjs'
+import { resolveProvider } from './lib/llm_provider.mjs'
+import { DEFAULT_MAX_TOKENS } from './lib/verdict.mjs'
 import {
   DEFAULT_DEDUP_ARGS, applyQueueOptions, buildCandidateSql, parseDedupArgs,
   summarizeCandidateTiers, terminalText,
@@ -127,14 +130,38 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   } = deps
   const args = parseDedupArgs(argv, {
     ...DEFAULT_DEDUP_ARGS,
-    timeoutMs: DEFAULT_TIMEOUT_MS,
+    provider: env.DEDUP_PROVIDER ?? 'lmstudio',
     maxTokens: DEFAULT_MAX_TOKENS,
   })
-  const modelKey = env.LM_STUDIO_MODEL ?? DEFAULT_MODEL
+  const provider = resolveProvider({
+    env,
+    name: args.provider,
+    requireKey: !args.dryRun,
+  })
+  if (!argv.includes('--timeout')) {
+    const timeoutMs = Number(provider.timeoutMs)
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+      throw new Error(`timeoutMs must be an integer >= 1, got ${provider.timeoutMs}`)
+    }
+    args.timeoutMs = timeoutMs
+  }
+  const modelKey = args.model || provider.model
 
   // Fail fast before doing any work.
-  const health = await healthCheck()
+  const health = await healthCheck({ provider })
   if (!health.ok && !args.dryRun) {
+    if (provider.name === 'fireworks') {
+      throw new Error(
+        `Fireworks is not reachable (${terminalText(health.error)}). ` +
+        'Check FIREWORKS_API_KEY and that https://api.fireworks.ai/inference/v1 is reachable.',
+      )
+    }
+    if (provider.name === 'openai') {
+      throw new Error(
+        `OpenAI-compatible endpoint is not reachable (${terminalText(health.error)}). ` +
+        'Check LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL.',
+      )
+    }
     throw new Error(
       `LM Studio is not reachable (${terminalText(health.error)}). ` +
       'Start it: open LM Studio, Developer tab, Start Server; or run "lms server start".',
@@ -176,7 +203,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     await mapWithConcurrency(selected, args.concurrency, async (row) => {
       let verdict
       try {
-        verdict = await classify(toPair(row), { modelKey, timeoutMs: args.timeoutMs, maxTokens: args.maxTokens })
+        verdict = await classify(toPair(row), {
+          modelKey, timeoutMs: args.timeoutMs, maxTokens: args.maxTokens, provider,
+        })
       } catch (err) {
         // A bad pair never aborts the batch.
         failures.push({ row, message: err.message })

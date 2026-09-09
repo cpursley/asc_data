@@ -1,12 +1,24 @@
 # ASC Data Workshop
 
-A local toolkit for exploring the [Appraisal Subcommittee Federal Registry](https://www.asc.gov/appraiser) real estate appraiser licensing data. The studio runs on Supabase-compatible [tinbase](https://github.com/tinbase/tinbase). An optional final matching step uses [LM Studio](https://lmstudio.ai) to arbitrate cases the SQL cannot settle on its own.
+A local toolkit for exploring the [Appraisal Subcommittee Federal Registry](https://www.asc.gov/appraiser) real estate appraiser licensing data. The studio runs on Supabase-compatible [tinbase](https://github.com/tinbase/tinbase). An optional final matching step uses a local [LM Studio](https://lmstudio.ai) server by default (or Fireworks when you opt in) to arbitrate cases the SQL cannot settle on its own.
 
 The registry has no national person ID. One appraiser often holds several licenses. This workshop loads a yearly dump, clusters licenses into unique **appraisers**, and lets you browse the result in Studio.
 
+The 2026 ASC dump is clustered in two stages. After a full load and stage 2 dedup:
+
+| | 2026 |
+| --- | ---: |
+| Total number of appraiser licenses | 87,424 |
+| Appraisers after stage 1 dedup (SQL) | 63,232 |
+| Appraisers after stage 2 dedup (trusted AI `same`) | 62,831 |
+
+Stage 1 dedup folded 24,192 extra license rows into appraisers. Stage 2 dedup then merged 401 of those appraisers (476 trusted `same` edges → 370 folded rows). `same` below 0.85 did not change the count.
+
+`appraisers` in Studio is that last number: a view over materialized `appraiser_clusters`, already including trusted stage 2 dedup merges.
+
 Everything runs on your machine by default. There is no hosted website. Stage 2
-can use a remote LM Studio server only when you explicitly opt in; see
-[Optional: AI-assisted review](#6-optional-ai-assisted-review).
+can use a remote LM Studio server or Fireworks only when you explicitly opt in;
+see [Optional: AI-assisted review](#6-optional-ai-assisted-review).
 
 ## What you need
 
@@ -94,24 +106,40 @@ In Studio's Table Editor, start with **`appraisers`** — one row per person, wi
 - [Data model](docs/data-model.md) — every table and view, and when you need to refresh
 - [How deduplication works](docs/dedup-architecture.md) — how licenses become people
 
+**Stage 1 vs Stage 2.** `appraisers` is a view over materialized `appraiser_clusters` — one row per person, including trusted Stage 2 merges after refresh (`load-asc` and `dedup-ai` refresh automatically).
+
+| | Stage 1 (`pnpm load-asc`) | Stage 2 (`pnpm dedup-ai`, optional) |
+| --- | --- | --- |
+| Engine | SQL identity key | Model on leftover pairs |
+| Merge | When the key matches | Trusted `same` only (AI ≥ 0.85, or manual) |
+| Split | Yes, when the file cannot tell people apart | Never |
+| Nicknames / missing middle | Split | Can re-merge |
+| Phone / company | Never merge evidence | Context only |
+
+`different` and `same` below 0.85 are stored and do not change the count. Folded rows are `match_method = ai_arbitrated`; `member_keys` lists the Stage 1 keys inside them.
+
 ## 6. Optional: AI-assisted review
 
 Step 5 produces a complete Stage 1 result on its own. Some same-name cases stay
 genuinely ambiguous — no middle initial on file, or two home states with nothing
-else to go on. This step asks a model through [LM Studio](https://lmstudio.ai) to
-weigh in on those cases. It can only join two clusters, never split one.
+else to go on. This step asks a model to weigh in on those cases. It can only
+join two clusters, never split one. The default provider is local
+[LM Studio](https://lmstudio.ai) over its OpenAI-compatible HTTP API; Fireworks
+is an explicit opt-in if you prefer cloud inference.
 
 Setup is the same on Windows and macOS, but `pnpm dedup-ai` needs a running `pnpm dev` and its `DATABASE_URL`, so it works on macOS and Linux only — see [Platform support](#platform-support).
+
+### Local LM Studio (default)
 
 1. Install and open [LM Studio](https://lmstudio.ai).
 2. Get the default model: `lms get qwen/qwen3.8-27b`, or search `qwen/qwen3.8-27b` in the Discover tab.
 3. Start its server — Developer tab → Start Server, or `lms server start`.
 4. Set `LM_STUDIO_URL` and `LM_STUDIO_MODEL` in `.env` (see `.env.example`).
-   Loopback URLs are the default. A non-loopback server requires both
-   `LM_STUDIO_ALLOW_REMOTE=1` and a `wss://` URL; do not expose an unencrypted
-   remote WebSocket.
+   The canonical URL is `http://127.0.0.1:1234/v1`. Loopback is the default.
+   A non-loopback server requires both `LM_STUDIO_ALLOW_REMOTE=1` and an
+   `https://` URL.
 5. Count what is pending. This makes no inference or classification calls. It
-   may perform a bounded LM Studio health check, but still completes when the
+   may perform a bounded provider health check, but still completes when the
    local server is unavailable, so it works before the steps above are finished:
 
 ```bash
@@ -132,14 +160,36 @@ pnpm dedup-ai --year 2026 --limit 15 --shuffle
 pnpm dedup-ai --year 2026
 ```
 
+### Fireworks (explicit opt-in)
+
+No local GPU required. This sends registry names, home addresses, companies, and
+licence evidence to Fireworks over HTTPS. Phone numbers are never sent. A
+`FIREWORKS_API_KEY` alone does **not** select this provider — set
+`DEDUP_PROVIDER=fireworks` or pass `--provider fireworks`.
+
+1. Create an API key at [Fireworks](https://fireworks.ai).
+2. Set `DEDUP_PROVIDER=fireworks` and `FIREWORKS_API_KEY` in `.env`, or pass
+   `--provider fireworks` (see `.env.example`). The default model is
+   `accounts/fireworks/models/deepseek-v4-flash-0731`.
+3. Use the same sample loop as local:
+
+```bash
+pnpm dedup-ai --year 2026 --provider fireworks --dry-run
+pnpm dedup-ai --year 2026 --provider fireworks --limit 15 --shuffle
+pnpm dedup-ai --year 2026 --provider fireworks
+```
+
+Stage 2 uses the Chat Completions API. Chat Completions is zero-data-retention
+for open models; do not use the Responses API.
+
 Re-running is safe; decided pairs are skipped. `--wide` opts into the
 `middle_only` and `same_state_residual` tiers. `--wide-geo` separately opts into
 `same_middle_diff_geo`, which remains disabled pending a labelled evaluation.
-`--concurrency` is configuration-dependent: the SDK/model/server combination
-may queue or run requests concurrently, so this project does not assume that
-LM Studio serializes them. See [running the AI review](docs/ai-review.md) for
-every flag, how to choose a model, what to do when a run fails, and how to
-overrule a verdict.
+`--concurrency` is configuration-dependent: the model/server combination may
+queue or run requests concurrently, so this project does not assume that
+requests serialize. See [running the AI review](docs/ai-review.md) for every
+flag, how to choose a model, what to do when a run fails, and how to overrule a
+verdict.
 
 ## Stage 2 safety and evidence notes
 
@@ -163,10 +213,10 @@ Stop `pnpm dev` (Ctrl-C), then `rm -rf .tinbase`. Start again from step 2 and re
 ## Notes
 
 - Registry rows include names, phones and addresses. Processing stays on your
-  machine by default. If you explicitly opt into a remote LM Studio endpoint,
-  the Stage 2 evidence payload sends names, addresses, companies, and licence
-  evidence to that trusted endpoint over `wss://`; phone numbers are never
-  included in the model payload.
+  machine by default. If you explicitly opt into a remote LM Studio endpoint or
+  Fireworks, the Stage 2 evidence payload sends names, addresses, companies, and
+  licence evidence to that endpoint over HTTPS; phone numbers are never included
+  in the model payload.
 - Do not commit dumps, `.env`, or `.tinbase/`.
 - Production use of SimpleMaps free ZIP data requires a link to [simplemaps.com/data/us-zips](https://simplemaps.com/data/us-zips).
 

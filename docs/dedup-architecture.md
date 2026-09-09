@@ -27,11 +27,21 @@ they are different people, and leave an unambiguous name untouched.
 
 ## Two stages
 
+| | Stage 1 | Stage 2 |
+| --- | --- | --- |
+| When | Every `pnpm load-asc` | Optional `pnpm dedup-ai` |
+| Engine | SQL identity key | Model on pairs Stage 1 split |
+| Merge | Key match | `same` at ≥ 0.85, or manual `same` |
+| Split | Yes (last-resort residual) | Never |
+| Effect on `appraisers` | Writes the baseline people | Folds trusted pairs into one row after refresh |
+
+`appraisers` is a view over materialized `appraiser_clusters`. It already includes those folds. `match_method = name_middle_geo` is Stage 1 only; `ai_arbitrated` means Stage 2 merged `member_keys`. Weaker `same` verdicts stay two people.
+
 ```mermaid
 flowchart TD
     A["asc_licenses_raw<br/>license rows"] --> B["Stage 1 - rules only<br/>plain SQL, runs instantly"]
     B --> C["appraisers<br/>one row per person"]
-    B -.->|"pairs it could not<br/>decide on its own"| D["Stage 2 - optional<br/>AI arbitration via LM Studio"]
+    B -.->|"pairs it could not<br/>decide on its own"| D["Stage 2 - optional<br/>AI arbitration (LM Studio or Fireworks)"]
     D -.->|"verdicts"| C
 
     style B fill:#e8f0fe,stroke:#4285f4
@@ -39,14 +49,7 @@ flowchart TD
     style C fill:#e8f5e9,stroke:#34a853
 ```
 
-`appraisers` is a plain view over `appraiser_clusters`, a **materialized
-view** refreshed automatically by the loaders - see `README.md` or
-`AGENTS.md` if you ever write to the tables under it by hand.
-
-**Stage 1 is the whole system on its own.** If you never run Stage 2, you
-still get a clustering that is far better than matching on name alone. Stage 2
-only ever *joins* records that Stage 1 separated too eagerly - it can never
-split people apart behind your back.
+Loaders refresh `appraiser_clusters` automatically. Hand-edits need `select public.refresh_appraisers();` — see `AGENTS.md`.
 
 ## Stage 1: building an identity key
 
@@ -169,11 +172,13 @@ Reloading a year therefore leaves decisions from the old load unable to affect
 the new clusters. Before the materialized views refresh, invalid manual
 constraints stop the refresh rather than publishing an unsafe clustering.
 
-LM Studio is local by default. A non-loopback `LM_STUDIO_URL` requires
-`LM_STUDIO_ALLOW_REMOTE=1` and `wss://`; loopback `ws://` remains the normal
-development setup. Request concurrency depends on the SDK, model, and server
-configuration, so this project makes no assumption that LM Studio serializes
-requests.
+Loopback LM Studio over the OpenAI-compatible HTTP API is the default
+(`http://127.0.0.1:1234/v1`). Fireworks is explicit opt-in
+(`DEDUP_PROVIDER=fireworks` or `--provider fireworks`); a key alone never
+selects it. A non-loopback LM Studio URL requires `LM_STUDIO_ALLOW_REMOTE=1`
+and `https://`. Request concurrency depends on the model and server
+configuration, so this project makes no assumption that requests serialize.
+Stage 2 uses Chat Completions with `json_schema`; do not use the Responses API.
 
 The `0.85` trust threshold for accepting an AI `same` verdict is the current
 uncalibrated operating threshold, not a measured optimum. Address occupancy is
@@ -182,13 +187,13 @@ address, not a count of license rows. The two-holder interpretation and the
 `0.85`/`0.5` street-similarity bands are heuristics, not calibrated boundaries.
 
 By default, the model runs **on your own machine** through LM Studio, so its
-evidence stays on your computer. If you explicitly configure a non-loopback
-server, that endpoint receives names, addresses, companies, and licence
-evidence over the required `wss://` connection; only use a remote endpoint you
-trust. Phone numbers are never included in the model payload. Every verdict is
-written down with the model's reasoning, including the ones that were rejected,
-so you can always see why two records were or were not joined. You can overrule
-any of them, and a re-run will not undo your decision.
+evidence stays on your computer. If you explicitly opt into a remote LM Studio
+endpoint or Fireworks, that endpoint receives names, addresses, companies, and
+licence evidence over HTTPS; only use a remote endpoint you trust. Phone numbers
+are never included in the model payload. Every verdict is written down with the
+model's reasoning, including the ones that were rejected, so you can always see
+why two records were or were not joined. You can overrule any of them, and a
+re-run will not undo your decision.
 
 ### What the model is shown
 

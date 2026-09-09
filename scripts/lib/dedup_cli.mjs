@@ -1,4 +1,5 @@
-import { DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT_MS } from './lmstudio.mjs'
+import { DEFAULT_LM_STUDIO_TIMEOUT_MS } from './llm_provider.mjs'
+import { DEFAULT_MAX_TOKENS } from './verdict.mjs'
 import {
   CANDIDATE_SQL,
   MANUAL_ONLY_CLAUSE,
@@ -17,10 +18,12 @@ export const DEFAULT_DEDUP_ARGS = Object.freeze({
   quiet: false,
   limit: null,
   year: null,
-  timeoutMs: DEFAULT_TIMEOUT_MS,
+  timeoutMs: DEFAULT_LM_STUDIO_TIMEOUT_MS,
   maxTokens: DEFAULT_MAX_TOKENS,
   shuffle: false,
   seed: 1,
+  provider: 'lmstudio',
+  model: null,
 })
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -29,6 +32,14 @@ function integer(name, raw, { min, max = Number.MAX_SAFE_INTEGER }) {
   const value = Number(raw)
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(`${name} must be an integer >= ${min} and <= ${max}`)
+  }
+  return value
+}
+
+function providerName(raw) {
+  const value = String(raw ?? '').trim().toLowerCase()
+  if (value !== 'lmstudio' && value !== 'fireworks' && value !== 'openai') {
+    throw new Error(`unknown provider: ${raw} (expected lmstudio, fireworks, or openai)`)
   }
   return value
 }
@@ -50,6 +61,12 @@ export function parseDedupArgs(argv, defaults = DEFAULT_DEDUP_ARGS) {
         max: MAX_TIMER_DELAY_MS,
       })
     } else if (arg === '--max-tokens') args.maxTokens = integer('--max-tokens', argv[++i], { min: 1 })
+    else if (arg === '--provider') args.provider = providerName(argv[++i])
+    else if (arg === '--model') {
+      const value = String(argv[++i] ?? '').trim()
+      if (!value) throw new Error('--model must be a non-empty model identifier')
+      args.model = value
+    }
     else if (arg === '--shuffle') args.shuffle = true
     else if (arg === '--seed') {
       args.seed = integer('--seed', argv[++i], { min: 1 })
@@ -70,6 +87,7 @@ export function parseDedupArgs(argv, defaults = DEFAULT_DEDUP_ARGS) {
   args.maxTokens = integer('maxTokens', args.maxTokens, { min: 1 })
   args.seed = integer('--seed', args.seed, { min: 1 })
   args.limit = args.limit === null ? null : integer('--limit', args.limit, { min: 0 })
+  args.provider = providerName(args.provider)
   return args
 }
 

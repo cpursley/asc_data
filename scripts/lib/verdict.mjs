@@ -1,41 +1,8 @@
 /**
- * LM Studio client for Stage 2 name arbitration, via the official SDK.
- *
- * The default endpoint stays on this machine because these rows carry real
- * names and home addresses. Explicit remote opt-in sends that evidence to the
- * configured secure endpoint.
- *
- * The LMStudioClient is INJECTABLE through `opts.client` so tests run offline with
- * no server and no model loaded.
+ * Provider-agnostic Stage 2 verdict prompt, schema, and evidence payload.
  */
-import { LMStudioClient } from '@lmstudio/sdk'
 import { z } from 'zod'
 import { describeGeography } from './geo.mjs'
-
-/**
- * Default LM Studio model identifier, overridden by LM_STUDIO_MODEL.
- *
- * Declared once and imported by every caller: a second copy of this string
- * drifts silently, and the failure it produces ("model not loaded") points at
- * LM Studio rather than at the mismatch. Keep in step with .env.example.
- */
-export const DEFAULT_MODEL = 'qwen/qwen3.8-27b'
-
-/**
- * Per-request timeout, in milliseconds.
- *
- * Measured, not guessed: one uncontended qwen3.8-27b verdict on an M-series
- * laptop takes about 57 seconds. Actual concurrency depends on the selected
- * model and LM Studio configuration, so a queue can still consume much of a
- * request's budget before generation starts.
- *
- * Five minutes is deliberately generous. A timeout here is not a safety
- * property -- classifyPair does no writes and a slow verdict costs only
- * patience -- it exists solely so a wedged server cannot hang the batch
- * forever. Override with LM_STUDIO_TIMEOUT_MS or --timeout for a slower
- * machine or a larger model.
- */
-export const DEFAULT_TIMEOUT_MS = Number(process.env.LM_STUDIO_TIMEOUT_MS ?? 300000)
 
 /**
  * Ceiling on tokens the model may generate for one verdict.
@@ -52,34 +19,6 @@ export const DEFAULT_TIMEOUT_MS = Number(process.env.LM_STUDIO_TIMEOUT_MS ?? 300
  * generation is what dominates the ~1 minute a verdict takes.
  */
 export const DEFAULT_MAX_TOKENS = Number(process.env.LM_STUDIO_MAX_TOKENS ?? 1024)
-
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
-
-export function validateLmStudioUrl(
-  value = 'ws://localhost:1234',
-  { allowRemote = false } = {},
-) {
-  const url = new URL(value)
-  if (!['ws:', 'wss:'].includes(url.protocol)) {
-    throw new Error('LM_STUDIO_URL must use ws:// or wss://')
-  }
-  if (url.username || url.password) {
-    throw new Error('LM_STUDIO_URL must not include username or password credentials')
-  }
-  if (url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('LM_STUDIO_URL must be an origin without path, query, or fragment data')
-  }
-
-  const local = LOOPBACK_HOSTS.has(url.hostname)
-  if (!local && !allowRemote) {
-    throw new Error('remote LM Studio requires LM_STUDIO_ALLOW_REMOTE=1')
-  }
-  if (!local && url.protocol !== 'wss:') {
-    throw new Error('remote LM Studio requires wss://')
-  }
-
-  return url.origin
-}
 
 export const SYSTEM_PROMPT = `You decide whether two ASC real-estate appraiser records belong to the SAME person.
 
@@ -103,6 +42,17 @@ export const VERDICT_SCHEMA = z.object({
   confidence: z.number().min(0).max(1),
   reasoning: z.string(),
 })
+
+export const VERDICT_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['same', 'different'] },
+    confidence: { type: 'number', minimum: 0, maximum: 1 },
+    reasoning: { type: 'string' },
+  },
+  required: ['verdict', 'confidence', 'reasoning'],
+  additionalProperties: false,
+}
 
 // The evidence payload, as a table rather than a string literal, so the tests
 // can enumerate it from the same source that renders it instead of restating
@@ -201,126 +151,4 @@ export function buildUserPrompt(pair) {
   // untrusted literal data.
   const blocks = [describe(pair.a, 'A'), describe(pair.b, 'B'), pairFacts]
   return `${blocks.join('\n\n')}\n\nAre these the same person?`
-}
-
-let shared
-function defaultClient() {
-  if (!shared) {
-    // The type definitions (LMStudioClientConstructorOpts) do document a `baseUrl`
-    // option, unlike what was initially assumed. LM Studio speaks WebSockets, so the
-    // value must use the "ws"/"wss" scheme (e.g. "ws://127.0.0.1:8080"), not "http".
-    const baseUrl = validateLmStudioUrl(process.env.LM_STUDIO_URL, {
-      allowRemote: process.env.LM_STUDIO_ALLOW_REMOTE === '1',
-    })
-    shared = new LMStudioClient({ baseUrl })
-  }
-  return shared
-}
-
-export async function checkServer({ client, timeoutMs = 5000 } = {}) {
-  try {
-    // SDK 1.5.0 declares listLoaded() with no options, so there is no AbortSignal
-    // surface for cancelling this RPC. The timeout bounds this health check's
-    // caller-visible wait, but the SDK operation itself may continue in the background.
-    const loaded = await withTimeout((client ?? defaultClient()).llm.listLoaded(), timeoutMs)
-    return { ok: true, models: loaded.map((m) => m.identifier ?? m.modelKey ?? String(m)) }
-  } catch (err) {
-    return { ok: false, models: [], error: String(err?.message ?? err) }
-  }
-}
-
-function withTimeout(promise, ms) {
-  let timer
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timeout after ${ms}ms`)), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
-
-async function withAbortTimeout(run, ms, timers = { setTimeout, clearTimeout }) {
-  const controller = new AbortController()
-  let timer
-  const operation = Promise.resolve().then(() => run(controller.signal))
-  const timeout = new Promise((_, reject) => {
-    timer = timers.setTimeout(() => {
-      const error = new Error(`timeout after ${ms}ms`)
-      controller.abort(error)
-      reject(error)
-    }, ms)
-  })
-
-  try {
-    return await Promise.race([operation, timeout])
-  } catch (error) {
-    if (controller.signal.aborted) throw controller.signal.reason
-    throw error
-  } finally {
-    timers.clearTimeout(timer)
-  }
-}
-
-export async function classifyPair(pair, opts = {}) {
-  const {
-    modelKey = process.env.LM_STUDIO_MODEL ?? DEFAULT_MODEL,
-    client,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    timers,
-    // A safeguard against a model that loses track of the schema and gets stuck
-    // in an unclosed structure -- but 512 was small enough to cause the very
-    // failure it guards against. On the first hundred real pairs, four of five
-    // failures were "Failed to parse structured output" on JSON that began
-    // correctly and stopped mid-reasoning: the budget ran out, and a truncated
-    // generation is not schema-valid. qwen3.8-27b writes 250-300 words of
-    // reasoning unprompted, which alone is most of 512 tokens.
-    //
-    // Raised, and paired with an explicit brevity instruction in the system
-    // prompt -- the instruction is the real fix, since output tokens are also
-    // what makes a verdict take about a minute.
-    maxTokens = DEFAULT_MAX_TOKENS,
-  } = opts
-
-  const result = await withAbortTimeout(
-    async (signal) => {
-      const model = await (client ?? defaultClient()).llm.model(modelKey, { signal })
-      return model.respond(
-        [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: buildUserPrompt(pair) },
-        ],
-        {
-          // Passing the zod schema directly (rather than a raw JSON Schema object)
-          // is what makes LM Studio return a `StructuredPredictionResult` with a
-          // pre-validated `.parsed` field, per the SDK's own type definitions.
-          structured: VERDICT_SCHEMA,
-          temperature: 0.1,
-          maxTokens,
-          signal,
-        },
-      )
-    },
-    timeoutMs,
-    timers,
-  )
-
-  // Prefer the SDK's own validated `.parsed` field. Fall back to parsing `.content`
-  // ourselves: a fake client in tests may only supply `content`, and a generation
-  // cut short by maxTokens returns a string that violates the schema (schema
-  // compliance is only guaranteed for complete generations).
-  let raw = result?.parsed
-  if (raw === undefined) {
-    const content = result?.content
-    if (typeof content !== 'string') throw new Error('LM Studio returned no message content')
-    try {
-      raw = JSON.parse(content)
-    } catch {
-      throw new Error(`could not parse verdict JSON: ${content.slice(0, 120)}`)
-    }
-  }
-
-  const check = VERDICT_SCHEMA.safeParse(raw)
-  if (!check.success) {
-    const where = check.error.issues.map((i) => i.path.join('.')).join(', ')
-    throw new Error(`invalid verdict payload (${where}): ${check.error.issues[0].message}`)
-  }
-  return check.data
 }
