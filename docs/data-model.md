@@ -64,6 +64,11 @@ not appear.)
 
 ## Columns worth knowing on `appraisers`
 
+**`licenses`** — jsonb array of `{state, number, type, expires}` for every
+active license on the person, ordered by state, type, number. The registry key
+is not the number alone; state and certification type travel with it. Analysis
+still joins `appraiser_license_clusters` when you need the rest of the row.
+
 **`member_keys`** — the Stage 1 cluster keys that make up this row. One element
 means Stage 1 settled the person on its own; more than one means the AI review
 joined them, and names exactly which. A merge describes its own parts rather
