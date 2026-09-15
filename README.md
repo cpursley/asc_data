@@ -217,7 +217,7 @@ Stop `pnpm dev` (Ctrl-C), then `rm -rf .tinbase`. Start again from step 2 and re
   Fireworks, the Stage 2 evidence payload sends names, addresses, companies, and
   licence evidence to that endpoint over HTTPS; phone numbers are never included
   in the model payload.
-- Do not commit dumps, `.env`, or `.tinbase/`.
+- Do not commit `.env` or `.tinbase/`. Public ASC registry exports under `data/` are fine to commit; keep SimpleMaps zip downloads out of the repo.
 - Production use of SimpleMaps free ZIP data requires a link to [simplemaps.com/data/us-zips](https://simplemaps.com/data/us-zips).
 
 ## License

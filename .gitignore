@@ -3,4 +3,6 @@ node_modules
 .env
 *.xlsx
 !fixtures/*.xlsx
-data/
+.playwright-mcp/
+.scratchpad/
+.worktrees/

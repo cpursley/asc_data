@@ -257,11 +257,11 @@ README.md                     workshop usage, SimpleMaps attribution
 
 `package.json`: Node 22+, current `tinbase`, scripts `dev`, `load-zips`, `load-asc`, `test`.
 
-Raw dumps and `.tinbase/` are gitignored.
+`.tinbase/` and `.env` are gitignored. Public ASC registry exports may live under `data/` and be committed. Keep SimpleMaps zip downloads out of the repo.
 
 ## Security / data
 
-The registry includes names, phones, and addresses. v1 is a local workshop. REST is reachable on localhost; use the service role only on the machine running tinbase. Do not commit dumps or `.env` with a production JWT secret. RLS can stay open to `anon` for local read of these public-registry tables; document that this is local-dev only.
+The registry includes names, phones, and addresses (public ASC Federal Registry data). v1 is a local workshop. REST is reachable on localhost; use the service role only on the machine running tinbase. Do not commit `.env` with a production JWT secret. RLS can stay open to `anon` for local read of these public-registry tables; document that this is local-dev only.
 
 ## Later plans (not this spec)
 

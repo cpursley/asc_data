@@ -85,7 +85,8 @@ destroys both.
 - `scripts/load_asc.mjs`, `scripts/load_us_zips.mjs` — loaders
 - `scripts/lib/` — ZIP CSV, ASC file sniff (xlsx / TSV `.xls`), `--state`/`--city` filters, test backend
 - `scripts/dev.mjs` — tinbase boot (native Postgres on macOS/Linux, PGlite on Windows; see `scripts/lib/engine.mjs`)
-- `fixtures/` — tiny `.xlsx` (ASC) and `uszips.csv` (ZIP). Never commit real dumps.
+- `fixtures/` — tiny `.xlsx` (ASC) and `uszips.csv` (ZIP) for tests
+- `data/` — public ASC registry exports (e.g. clustered `appraisers` CSVs); fine to commit
 
 ## Schema
 
@@ -188,7 +189,7 @@ Do not point tests at the developer `.tinbase/` dir.
 
 ## Do not
 
-- Commit `.env`, `.tinbase/`, ASC dumps, or SimpleMaps zip files
+- Commit `.env`, `.tinbase/`, or SimpleMaps zip files (ASC registry exports under `data/` are public and OK to commit)
 - Use `\copy` / `COPY FROM STDIN`
 - Add PostGIS unless asked
 - Forget that `appraiser_clusters` (not `appraisers`) is materialized — see "`appraisers` is a VIEW over the `appraiser_clusters` MATERIALIZED VIEW" above
